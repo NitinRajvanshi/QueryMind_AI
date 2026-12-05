@@ -1,0 +1,106 @@
+# ============================================================
+#  AI Database Agent — full stack orchestration
+#  Services: postgres · redis · backend · frontend · nginx
+#
+#  Quick start:
+#    cp .env.example .env
+#    cp backend/.env.example backend/.env   # add your LLM key + secrets
+#    docker compose up --build
+#  Then open http://localhost
+# ============================================================
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: aidb_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-aidb}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aidb_password}
+      POSTGRES_DB: ${POSTGRES_DB:-aidb}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      # Host port is configurable to avoid clashes with other local Postgres
+      # instances; the container always listens on 5432 internally.
+      - "${POSTGRES_HOST_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-aidb} -d ${POSTGRES_DB:-aidb}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [aidb_network]
+
+  redis:
+    image: redis:7-alpine
+    container_name: aidb_redis
+    restart: unless-stopped
+    command: >
+      redis-server --appendonly yes
+      ${REDIS_PASSWORD:+--requirepass ${REDIS_PASSWORD}}
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [aidb_network]
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: aidb_backend
+    restart: unless-stopped
+    env_file: ./backend/.env
+    environment:
+      # Point the app at the compose service names (override .env localhost defaults).
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER:-aidb}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aidb_password}
+      POSTGRES_DB: ${POSTGRES_DB:-aidb}
+      REDIS_HOST: redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    networks: [aidb_network]
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: aidb_frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    networks: [aidb_network]
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: aidb_nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - backend
+      - frontend
+    networks: [aidb_network]
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  aidb_network:
+    driver: bridge

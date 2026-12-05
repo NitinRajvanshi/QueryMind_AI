@@ -1,0 +1,45 @@
+# ============================================================
+#  Production overrides for a single-host deploy (e.g. one EC2 box).
+#
+#  Usage (layer this on top of the base compose file):
+#    docker compose -f docker-compose.yml -f docker-compose.prod.yml up --build -d
+#    docker compose -f docker-compose.yml -f docker-compose.prod.yml exec backend alembic upgrade head
+#
+#  What this changes vs the dev compose:
+#    - Postgres / Redis / backend are NO LONGER published to the host. They are
+#      reachable only on the internal Docker network. Only Nginx (port 80) is
+#      exposed publicly — the single front door for the whole stack.
+#    - Forces production app settings (ENVIRONMENT/DEBUG) regardless of what
+#      backend/.env says, so a stray dev value can't leak into production.
+#
+#  Requires Docker Compose v2.20+ (for the `!override` YAML tag). Ubuntu 24.04's
+#  docker-compose-v2 package satisfies this.
+# ============================================================
+
+services:
+  # Data stores: internal-only. Removing the published ports means nothing
+  # outside the Docker network can reach the database or cache directly.
+  postgres:
+    ports: !override []
+
+  redis:
+    ports: !override []
+
+  # Backend: reached only through the Nginx gateway, never directly.
+  backend:
+    ports: !override []
+    environment:
+      ENVIRONMENT: production
+      DEBUG: "false"
+    # Fewer Gunicorn workers to fit a small (1 GB) instance like t3.micro.
+    # Each worker loads the full app + LangChain (~250 MB), so the image's
+    # default of 4 workers can exhaust RAM. 2 is safe on 1 GB + swap.
+    command: >
+      gunicorn app.main:app
+      --worker-class uvicorn.workers.UvicornWorker
+      --workers 2
+      --bind 0.0.0.0:8000
+      --timeout 120
+      --access-logfile -
+
+  # Nginx stays the only public service (port 80 comes from the base file).
